@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ivory" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#F1F0E9"/><stop offset="1" stop-color="#BFC6C4"/></linearGradient>
+    <linearGradient id="teal" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7EA9A5"/><stop offset="1" stop-color="#456E6B"/></linearGradient>
+  </defs>
+  <!-- Three interlocking, folded bands: an abstract mark, not a letter -->
+  <path d="M493 172 L650 263 L650 440 L573 485 L573 352 L493 306 L389 366 L312 322 Z" fill="url(#ivory)"/>
+  <path d="M650 440 L805 530 L805 708 L650 798 L496 708 L573 663 L650 708 L728 663 L728 574 L650 529 Z" fill="url(#teal)"/>
+  <path d="M389 366 L466 411 L389 456 L312 501 L312 590 L389 635 L466 590 L543 635 L389 725 L235 635 L235 456 Z" fill="#D8DEDA"/>
+  <path d="M466 411 L543 456 L543 545 L466 590 L389 545 L466 500 Z" fill="#12191A"/>
+</svg>
