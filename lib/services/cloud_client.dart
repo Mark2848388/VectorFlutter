@@ -70,45 +70,62 @@ class CloudClient {
     };
 
     final started = DateTime.now();
-    final req = http.Request('POST', _chatUri)
-      ..headers.addAll({
-        'content-type': 'application/json',
-        'authorization': 'Bearer vektor',
-      })
-      ..body = jsonEncode(body);
-
-    final client = http.Client();
+    http.Response resp;
     try {
-      final streamed = await client.send(req).timeout(const Duration(seconds: 90));
-      if (cancel?.isCancelled == true) throw Exception('Отменено');
-
-      final resp = await http.Response.fromStream(streamed);
-      final elapsed = DateTime.now().difference(started).inMilliseconds;
-
-      final j = jsonDecode(resp.body) as Map<String, dynamic>? ?? {};
-      if (resp.statusCode != 200) {
-        final msg = (j['error'] is Map)
-            ? (j['error']['message'] ?? 'HTTP ${resp.statusCode}')
-            : (j['error']?.toString() ?? 'HTTP ${resp.statusCode}');
-        throw Exception(msg);
-      }
-
-      final choices = j['choices'] as List?;
-      if (choices == null || choices.isEmpty) {
-        throw Exception('Пустой ответ от модели');
-      }
-      final content = choices[0]['message']?['content'] as String? ?? '';
-      final vektor = j['vektor'] as Map<String, dynamic>?;
-      return CloudReply(
-        text: content.trim(),
-        provider: vektor?['provider']?.toString() ?? j['provider']?.toString(),
-        model: vektor?['model']?.toString() ?? preferredModel,
-        elapsedMs: elapsed,
-      );
-    } finally {
-      client.close();
+      resp = await http
+          .post(
+            _chatUri,
+            headers: {
+              'content-type': 'application/json',
+              'authorization': 'Bearer vektor',
+            },
+            body: jsonEncode(body),
+          )
+          .timeout(const Duration(seconds: 90));
+    } on TimeoutException {
+      throw Exception('Таймаут: облако не ответило за 90 секунд');
     }
+    if (cancel?.isCancelled == true) throw CancelledException();
+    final elapsed = DateTime.now().difference(started).inMilliseconds;
+
+    Map<String, dynamic> j = {};
+    try {
+      final decoded = jsonDecode(utf8.decode(resp.bodyBytes));
+      if (decoded is Map<String, dynamic>) j = decoded;
+    } catch (_) {
+      if (resp.statusCode != 200) {
+        throw Exception('HTTP ${resp.statusCode}');
+      }
+      throw Exception('Облако вернуло не JSON');
+    }
+    if (resp.statusCode != 200) {
+      final err = j['error'];
+      final msg = err is Map
+          ? (err['message'] ?? 'HTTP ${resp.statusCode}')
+          : (err?.toString() ?? 'HTTP ${resp.statusCode}');
+      throw Exception(msg);
+    }
+
+    final choices = j['choices'];
+    if (choices is! List || choices.isEmpty) {
+      throw Exception('Пустой ответ от модели');
+    }
+    final first = choices[0];
+    final message = first is Map ? first['message'] : null;
+    final content = (message is Map ? message['content'] : null) as String? ?? '';
+    final vektor = j['vektor'] is Map ? j['vektor'] as Map : null;
+    return CloudReply(
+      text: content.trim(),
+      provider: vektor?['provider']?.toString() ?? j['provider']?.toString(),
+      model: vektor?['model']?.toString() ?? preferredModel,
+      elapsedMs: elapsed,
+    );
   }
+}
+
+class CancelledException implements Exception {
+  @override
+  String toString() => 'Отменено';
 }
 
 class CancelToken {

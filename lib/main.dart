@@ -1,9 +1,13 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:sqflite/sqflite.dart' show databaseFactory;
 import 'package:sqflite_common_ffi_web/sqflite_ffi_web.dart' show databaseFactoryFfiWeb;
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:share_plus/share_plus.dart' show XFile;
+import 'core/local_model.dart';
+import 'core/memory.dart';
 import 'services/vektor_service.dart';
 import 'ui/screens/chat_screen.dart';
 import 'ui/theme/vektor_theme.dart';
@@ -120,62 +124,77 @@ class _BootstrapState extends State<_Bootstrap> {
 
 class VektorController extends ChangeNotifier {
   final VektorService service;
+  bool _disposed = false;
 
-  VektorController(this.service);
+  VektorController(this.service) {
+    service.onUpdate = _safeNotify;
+  }
 
-  List get messages => service.messages;
-  get currentSession => service.currentSession;
-  get model => service.localModel;
+  void _safeNotify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    service.onUpdate = null;
+    super.dispose();
+  }
+
+  List<ChatMessage> get messages => service.messages;
+  ChatSession? get currentSession => service.currentSession;
+  LocalVektorModel get model => service.localModel;
   String get modeId => service.currentModeId;
   EngineMode get engineMode => service.engineMode;
   bool get isThinking => service.isThinking;
   List<ThinkStep> get thinkingSteps => service.thinkingSteps;
 
   Future<void> send(String text) async {
-    notifyListeners(); // show thinking immediately
     try {
       await service.send(text);
     } finally {
-      notifyListeners();
+      _safeNotify();
     }
   }
 
   void cancel() {
     service.cancel();
-    notifyListeners();
+    _safeNotify();
   }
 
   Future<void> setMode(String id) async {
     await service.setMode(id);
-    notifyListeners();
+    _safeNotify();
   }
 
   Future<void> setEngineMode(EngineMode m) async {
     await service.setEngineMode(m);
-    notifyListeners();
+    _safeNotify();
   }
 
   Future<void> newChat({String? mode}) async {
     await service.newChat(mode: mode);
-    notifyListeners();
+    _safeNotify();
   }
 
-  Future<void> switchSession(s) async {
+  Future<void> switchSession(ChatSession s) async {
     await service.switchSession(s);
-    notifyListeners();
+    _safeNotify();
   }
 
   Future<void> deleteSession(String id) async {
     await service.deleteSession(id);
-    notifyListeners();
+    _safeNotify();
   }
 
   Future<void> feedbackOnLast({required bool positive}) async {
     await service.feedbackOnLast(positive: positive);
-    notifyListeners();
+    _safeNotify();
   }
 
-  Future listSessions() => service.listSessions();
-  Future createExportZip() => service.createExportZip();
-  Future shareZip(file) => service.shareZip(file);
+  Future<void> addLocalMessage(ChatMessage message) => service.addLocalMessage(message);
+
+  Future<List<ChatSession>> listSessions() => service.listSessions();
+  Future<XFile> createExportZip() => service.createExportZip();
+  Future<void> shareZip(XFile file) => service.shareZip(file);
 }

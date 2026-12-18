@@ -20,3 +20,11 @@ VEKTOR — исправленный проект (Android + Web)
 - Архив включает полный набор исходников проекта и workflow. Android runner генерируется Flutter SDK прямо в CI, поскольку в исходном ZIP присутствовал только AndroidManifest.xml, а Gradle wrapper, Gradle-конфигурация и MainActivity отсутствовали.
 - В текущей среде Flutter SDK не установлен, поэтому локально запустить flutter analyze/build здесь не удалось. Реальная проверка компиляции будет выполнена GitHub Actions после загрузки.
 - API-ключи Groq/OpenRouter должны оставаться только в Cloudflare Worker Secrets. Не добавляйте их в Flutter assets или исходники.
+
+ИЗМЕНЕНИЯ (исправление ошибок анализатора и сборки):
+- Исправлена ошибка List<int> -> Uint8List при экспорте ZIP.
+- Убраны лишние импорты и обращения к notifyListeners() снаружи контроллера.
+- RadioListTile переведён на RadioGroup (старые groupValue/onChanged устарели).
+- В release-APK добавляется разрешение INTERNET (в манифесте по умолчанию его нет — облако не работало бы).
+- Иконка приложения теперь из assets/vektor_icon.png (загруженный знак), генерация из SVG убрана.
+- Удалены неиспользуемые зависимости (file_picker, permission_handler, url_launcher и др.).

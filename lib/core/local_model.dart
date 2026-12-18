@@ -111,7 +111,7 @@ class LocalVektorModel {
   void _rebuildFreq() {
     _wordFreq.clear();
     for (final e in _kb) {
-      for (final w in _tokenize(e.query + ' ' + e.response)) {
+      for (final w in _tokenize('${e.query} ${e.response}')) {
         _wordFreq[w] = (_wordFreq[w] ?? 0) + 1;
       }
     }
@@ -227,7 +227,7 @@ class LocalVektorModel {
   /// Explicit teaching: user says "Запомни: вопрос → ответ"
   bool tryLearnFromCommand(String text) {
     final m = RegExp(
-      r'запомни[:\s]+(.+?)\s*[→\->=]\s*(.+)',
+      r'запомни[:\s]+(.+?)\s*(?:→|->|=>|=)\s*(.+)',
       caseSensitive: false,
       dotAll: true,
     ).firstMatch(text);

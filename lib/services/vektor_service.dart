@@ -1,7 +1,7 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:share_plus/share_plus.dart';
-import 'package:cross_file/cross_file.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import '../core/local_model.dart';
@@ -52,6 +52,10 @@ class VektorService {
   List<ThinkStep> thinkingSteps = [];
   bool isThinking = false;
   CancelToken? _cancel;
+
+  /// Вызывается при любом изменении состояния (для живого обновления UI)
+  void Function()? onUpdate;
+  void _notify() => onUpdate?.call();
 
   Future<void> init() async {
     await store.init();
@@ -121,10 +125,20 @@ class VektorService {
     _cancel?.cancel();
     isThinking = false;
     thinkingSteps = [];
+    _notify();
   }
 
   void _setSteps(List<ThinkStep> steps) {
     thinkingSteps = steps;
+    _notify();
+  }
+
+  /// Добавляет сообщение в текущий чат и сохраняет в БД
+  Future<void> addLocalMessage(ChatMessage msg) async {
+    final s = currentSession;
+    if (s != null) await store.addMessage(s.id, msg);
+    messages.add(msg);
+    _notify();
   }
 
   Future<ChatMessage> send(String text) async {
@@ -137,6 +151,7 @@ class VektorService {
     );
     await store.addMessage(session.id, userMsg);
     messages.add(userMsg);
+    _notify();
 
     if (localModel.tryLearnFromCommand(text)) {
       final reply = ChatMessage(
@@ -153,12 +168,15 @@ class VektorService {
     }
 
     isThinking = true;
-    _cancel = CancelToken();
+    final cancelToken = CancelToken();
+    _cancel = cancelToken;
+    _notify();
 
     final history = <Map<String, String>>[];
     for (final m in messages) {
       if (m.role == 'user' || m.role == 'assistant') {
-        if (m.meta?['source'] == 'system') continue;
+        final src = m.meta?['source'];
+        if (src == 'system' || src == 'zip') continue;
         history.add({'role': m.role, 'content': m.content});
       }
     }
@@ -174,7 +192,7 @@ class VektorService {
       ]);
 
       await Future.delayed(const Duration(milliseconds: 280));
-      if (_cancel?.isCancelled == true) throw Exception('Отменено');
+      if (cancelToken.isCancelled) throw CancelledException();
 
       final memHits = await store.searchMemory(text, k: 5);
       final memTexts = memHits.map((e) => e.text).toList();
@@ -212,7 +230,7 @@ class VektorService {
             messages: history,
             modeId: currentModeId,
             memories: memTexts,
-            cancel: _cancel,
+            cancel: cancelToken,
           );
           assistantMsg = ChatMessage(
             id: _uuid.v4(),
@@ -230,6 +248,8 @@ class VektorService {
             localModel.observeTurn(text, reply.text);
             await _persistKb();
           }
+        } on CancelledException {
+          rethrow;
         } catch (e) {
           if (engineMode == EngineMode.hybrid) {
             _setSteps([
@@ -256,6 +276,7 @@ class VektorService {
         }
       }
 
+      if (cancelToken.isCancelled) throw CancelledException();
       await store.addMessage(session.id, assistantMsg);
       messages.add(assistantMsg);
 
@@ -269,6 +290,7 @@ class VektorService {
       isThinking = false;
       thinkingSteps = [];
       _cancel = null;
+      _notify();
     }
   }
 
@@ -366,7 +388,7 @@ class VektorService {
     final readmeBytes = utf8.encode(readme);
     archive.addFile(ArchiveFile('README.txt', readmeBytes.length, readmeBytes));
 
-    final zipData = ZipEncoder().encode(archive)!;
+    final zipData = Uint8List.fromList(ZipEncoder().encode(archive)!);
     return XFile.fromData(
       zipData,
       mimeType: 'application/zip',
@@ -377,6 +399,7 @@ class VektorService {
   Future<void> shareZip(XFile file) async {
     await Share.shareXFiles(
       [file],
+      fileNameOverrides: [file.name],
       text: 'Экспорт Вектор',
     );
   }

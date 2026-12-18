@@ -1,3 +1,4 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../core/memory.dart';
@@ -5,6 +6,12 @@ import '../../core/modes.dart';
 import '../../main.dart';
 import '../../services/vektor_service.dart';
 import '../theme/vektor_theme.dart';
+
+const Map<EngineMode, String> _engineLabels = {
+  EngineMode.cloud: 'Cloudflare (основной)',
+  EngineMode.hybrid: 'Гибрид (облако → локальная)',
+  EngineMode.local: 'Только локальная (бета)',
+};
 
 class SideDrawer extends StatelessWidget {
   final void Function(String mode) onNewChat;
@@ -83,23 +90,26 @@ class SideDrawer extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
               child: Text('Движок', style: TextStyle(color: VektorColors.muted, fontSize: 12)),
             ),
-            ...EngineMode.values.map((m) {
-              final labels = {
-                EngineMode.cloud: 'Cloudflare (основной)',
-                EngineMode.hybrid: 'Гибрид (облако → локальная)',
-                EngineMode.local: 'Только локальная (бета)',
-              };
-              return RadioListTile<EngineMode>(
-                dense: true,
-                value: m,
-                groupValue: ctrl.engineMode,
-                activeColor: VektorColors.accent,
-                title: Text(labels[m]!, style: const TextStyle(fontSize: 13.5)),
-                onChanged: (v) {
-                  if (v != null) ctrl.setEngineMode(v);
-                },
-              );
-            }),
+            RadioGroup<EngineMode>(
+              groupValue: ctrl.engineMode,
+              onChanged: (v) {
+                if (v != null) ctrl.setEngineMode(v);
+              },
+              child: Column(
+                children: [
+                  for (final m in EngineMode.values)
+                    RadioListTile<EngineMode>(
+                      dense: true,
+                      value: m,
+                      activeColor: VektorColors.accent,
+                      title: Text(
+                        _engineLabels[m]!,
+                        style: const TextStyle(fontSize: 13.5),
+                      ),
+                    ),
+                ],
+              ),
+            ),
             const Divider(color: VektorColors.border),
             const Padding(
               padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
@@ -107,7 +117,7 @@ class SideDrawer extends StatelessWidget {
             ),
             Expanded(
               child: FutureBuilder<List<ChatSession>>(
-                future: ctrl.listSessions() as Future<List<ChatSession>>,
+                future: ctrl.listSessions(),
                 builder: (ctx, snap) {
                   final list = snap.data ?? [];
                   if (list.isEmpty) {

@@ -1,5 +1,7 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:share_plus/share_plus.dart';
 import '../../core/memory.dart';
 import '../theme/vektor_theme.dart';
 
@@ -85,8 +87,7 @@ class MessageBubble extends StatelessWidget {
               children: [
                 _chip(context, Icons.copy_rounded, 'Копировать', onCopy),
                 _chip(context, Icons.ios_share_rounded, 'Поделиться', () {
-                  // simple share of text
-                  // ignore: unused_local_variable
+                  Share.share(message.content);
                 }),
                 _chip(context, Icons.volume_up_outlined, 'Озвучить', () {
                   ScaffoldMessenger.of(context).showSnackBar(
@@ -94,6 +95,8 @@ class MessageBubble extends StatelessWidget {
                   );
                 }),
                 _chip(context, Icons.refresh_rounded, 'Ещё раз', onRetry),
+                _chip(context, Icons.thumb_up_alt_outlined, 'Полезно', onLike),
+                _chip(context, Icons.thumb_down_alt_outlined, 'Плохо', onDislike),
               ],
             ),
             if (provider != null || elapsed != null || source != null)

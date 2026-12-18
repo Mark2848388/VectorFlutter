@@ -1,11 +1,12 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:cross_file/cross_file.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../../core/memory.dart';
 import '../../core/modes.dart';
+import '../../services/cloud_client.dart' show CancelledException;
 import '../../main.dart';
-import '../../services/vektor_service.dart';
 import '../theme/vektor_theme.dart';
 import '../widgets/message_bubble.dart';
 import '../widgets/side_drawer.dart';
@@ -41,6 +42,8 @@ class _ChatScreenState extends State<ChatScreen> {
     try {
       await ctrl.send(text);
       _scrollToEnd();
+    } on CancelledException {
+      // пользователь сам отменил запрос — ошибку не показываем
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -68,7 +71,8 @@ class _ChatScreenState extends State<ChatScreen> {
     final ctrl = context.read<VektorController>();
     setState(() => _busy = true);
     try {
-      final file = await ctrl.createExportZip() as XFile;
+      final file = await ctrl.createExportZip();
+      if (!mounted) return;
       setState(() {
         _lastZip = file;
         _showZipBanner = true;
@@ -81,10 +85,9 @@ class _ChatScreenState extends State<ChatScreen> {
             'Содержит базу знаний, текущий чат и сводку сессий.\n'
             'Нажми **Поделиться**, чтобы сохранить или отправить.',
         ts: DateTime.now(),
-        meta: {'source': 'zip', 'path': file.path},
+        meta: {'source': 'zip', 'file': file.name},
       );
-      ctrl.service.messages.add(msg);
-      ctrl.notifyListeners();
+      await ctrl.addLocalMessage(msg);
       _scrollToEnd();
     } catch (e) {
       if (mounted) {
@@ -218,7 +221,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 if (ctrl.isThinking && i == ctrl.messages.length) {
                   return ThinkingPanel(steps: ctrl.thinkingSteps);
                 }
-                final m = ctrl.messages[i] as ChatMessage;
+                final m = ctrl.messages[i];
                 return MessageBubble(
                   message: m,
                   onCopy: () {
@@ -231,9 +234,9 @@ class _ChatScreenState extends State<ChatScreen> {
                   onDislike: () => ctrl.feedbackOnLast(positive: false),
                   onRetry: () {
                     // simple retry: re-send last user message
-                    final users = ctrl.messages.where((x) => (x as ChatMessage).role == 'user').toList();
+                    final users = ctrl.messages.where((x) => x.role == 'user').toList();
                     if (users.isNotEmpty) {
-                      final last = users.last as ChatMessage;
+                      final last = users.last;
                       _ctrl.text = last.content;
                       _send();
                     }
