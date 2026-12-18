@@ -1,5 +1,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'package:cross_file/cross_file.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -25,6 +27,9 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _busy = false;
   bool _showZipBanner = false;
   XFile? _lastZip;
+  final ImagePicker _picker = ImagePicker();
+  final stt.SpeechToText _speech = stt.SpeechToText();
+  bool _listening = false;
 
   @override
   void dispose() {
@@ -65,6 +70,73 @@ class _ChatScreenState extends State<ChatScreen> {
         );
       }
     });
+  }
+
+  Future<void> _showPlusMenu() async {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: VektorColors.panel,
+      builder: (sheetContext) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(leading: const Icon(Icons.image_outlined), title: const Text('Создать изображение'), onTap: () { Navigator.pop(sheetContext); _askImagePrompt(); }),
+        ListTile(leading: const Icon(Icons.photo_library_outlined), title: const Text('Обработать фото'), onTap: () { Navigator.pop(sheetContext); _pickAndAnalyzeImage(); }),
+        ListTile(leading: const Icon(Icons.travel_explore), title: const Text('Поиск в интернете'), onTap: () { Navigator.pop(sheetContext); _askSearchQuery(); }),
+      ])),
+    );
+  }
+
+  Future<void> _askImagePrompt() async {
+    final prompt = await _askText('Создание изображения', 'Что нужно нарисовать?');
+    if (prompt == null || prompt.trim().isEmpty || !mounted) return;
+    await _runFeature(() => context.read<VektorController>().generateImage(prompt.trim()));
+  }
+
+  Future<void> _askSearchQuery() async {
+    final query = await _askText('Поиск в интернете', 'Что найти?');
+    if (query == null || query.trim().isEmpty || !mounted) return;
+    await _runFeature(() => context.read<VektorController>().searchWeb(query.trim()));
+  }
+
+  Future<String?> _askText(String title, String hint) async {
+    final field = TextEditingController();
+    return showDialog<String>(context: context, builder: (ctx) => AlertDialog(
+      backgroundColor: VektorColors.panel,
+      title: Text(title),
+      content: TextField(controller: field, autofocus: true, maxLines: 3, decoration: InputDecoration(hintText: hint)),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')), TextButton(onPressed: () => Navigator.pop(ctx, field.text), child: const Text('Продолжить'))],
+    ));
+  }
+
+  Future<void> _pickAndAnalyzeImage() async {
+    try {
+      final file = await _picker.pickImage(source: ImageSource.gallery, imageQuality: 82, maxWidth: 1800);
+      if (file == null) return;
+      final bytes = await file.readAsBytes();
+      final ext = file.name.toLowerCase();
+      final mime = ext.endsWith('.png') ? 'image/png' : ext.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
+      await _runFeature(() => context.read<VektorController>().analyzeImage(bytes, mimeType: mime));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Не удалось открыть фото: $e')));
+    }
+  }
+
+  Future<void> _runFeature(Future<void> Function() action) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try { await action(); _scrollToEnd(); }
+    catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Ошибка: $e'), backgroundColor: VektorColors.error)); }
+    finally { if (mounted) setState(() => _busy = false); }
+  }
+
+  Future<void> _toggleVoice() async {
+    if (_listening) {
+      await _speech.stop();
+      if (mounted) setState(() => _listening = false);
+      return;
+    }
+    final available = await _speech.initialize(onStatus: (status) { if (status == 'done' && mounted) setState(() => _listening = false); }, onError: (_) { if (mounted) setState(() => _listening = false); });
+    if (!available) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Распознавание речи недоступно на устройстве'))); return; }
+    if (mounted) setState(() => _listening = true);
+    await _speech.listen(localeId: 'ru_RU', onResult: (result) { if (mounted) setState(() => _ctrl.text = result.recognizedWords); });
   }
 
   Future<void> _exportZip() async {
@@ -259,7 +331,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       // +
-                      _roundBtn(Icons.add, () {}),
+                      _roundBtn(Icons.add, _showPlusMenu),
                       const SizedBox(width: 6),
                       // Mode chip
                       GestureDetector(
@@ -279,11 +351,7 @@ class _ChatScreenState extends State<ChatScreen> {
                       ),
                       const SizedBox(width: 6),
                       // Mic placeholder
-                      _roundBtn(Icons.mic_none, () {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Голос — в следующей версии')),
-                        );
-                      }),
+                      _roundBtn(_listening ? Icons.mic : Icons.mic_none, _toggleVoice),
                       const Spacer(),
                       // Send / Stop
                       Material(
@@ -330,7 +398,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Vektor — BETA. Основной движок: Cloudflare · Локальная модель: бета',
+                    'Vektor',
                     style: TextStyle(fontSize: 10, color: VektorColors.muted.withValues(alpha: 0.7)),
                     textAlign: TextAlign.center,
                   ),

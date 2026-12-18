@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import '../core/modes.dart';
 
@@ -121,6 +122,64 @@ class CloudClient {
       elapsedMs: elapsed,
     );
   }
+
+  Future<String> analyzeImage({required Uint8List bytes, required String mimeType, String prompt = 'Опиши это изображение и ответь на мой вопрос.'}) async {
+    final dataUrl = 'data:$mimeType;base64,${base64Encode(bytes)}';
+    final response = await http.post(
+      _chatUri,
+      headers: {'content-type': 'application/json', 'authorization': 'Bearer vektor'},
+      body: jsonEncode({
+        'model': preferredModel,
+        'max_tokens': 1800,
+        'messages': [
+          {'role': 'user', 'content': [
+            {'type': 'text', 'text': prompt},
+            {'type': 'image_url', 'image_url': {'url': dataUrl}},
+          ]},
+        ],
+      }),
+    ).timeout(const Duration(seconds: 120));
+    final json = _decodeResponse(response);
+    if (response.statusCode != 200) throw Exception(_errorMessage(json, response.statusCode));
+    final choices = json['choices'];
+    if (choices is! List || choices.isEmpty) throw Exception('Пустой ответ Vision');
+    return ((choices.first as Map)['message'] as Map)['content']?.toString() ?? 'Не удалось прочитать изображение';
+  }
+
+  Future<String> generateImage(String prompt) async {
+    final uri = Uri.parse('${baseUrl.replaceAll(RegExp(r'/+$'), '')}/images/generations');
+    final response = await http.post(uri,
+      headers: {'content-type': 'application/json', 'authorization': 'Bearer vektor'},
+      body: jsonEncode({'prompt': prompt, 'steps': 4}),
+    ).timeout(const Duration(seconds: 180));
+    final json = _decodeResponse(response);
+    if (response.statusCode != 200) throw Exception(_errorMessage(json, response.statusCode));
+    final data = json['data'];
+    if (data is! List || data.isEmpty || data.first['b64_json'] == null) throw Exception('Сервер не вернул изображение');
+    return 'data:image/jpeg;base64,${data.first['b64_json']}';
+  }
+
+  Future<List<Map<String, dynamic>>> searchWeb(String query) async {
+    final uri = Uri.parse('${baseUrl.replaceAll(RegExp(r'/+$'), '')}/search');
+    final response = await http.post(uri,
+      headers: {'content-type': 'application/json', 'authorization': 'Bearer vektor'},
+      body: jsonEncode({'query': query}),
+    ).timeout(const Duration(seconds: 30));
+    final json = _decodeResponse(response);
+    if (response.statusCode != 200) throw Exception(_errorMessage(json, response.statusCode));
+    return (json['results'] as List? ?? const []).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  Map<String, dynamic> _decodeResponse(http.Response response) {
+    try { return jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>; }
+    catch (_) { throw Exception('Сервер вернул некорректный ответ (HTTP ${response.statusCode})'); }
+  }
+
+  String _errorMessage(Map<String, dynamic> json, int status) {
+    final error = json['error'];
+    return error is Map ? (error['message']?.toString() ?? 'HTTP $status') : (error?.toString() ?? 'HTTP $status');
+  }
+
 }
 
 class CancelledException implements Exception {

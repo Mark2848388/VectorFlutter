@@ -1,6 +1,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:flutter_tts/flutter_tts.dart';
 import 'package:share_plus/share_plus.dart';
 import '../../core/memory.dart';
 import '../theme/vektor_theme.dart';
@@ -24,10 +25,6 @@ class MessageBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isUser = message.role == 'user';
-    final meta = message.meta;
-    final source = meta?['source'] as String?;
-    final provider = meta?['provider'] as String?;
-    final elapsed = meta?['elapsed_ms'] as int?;
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 10),
@@ -47,10 +44,9 @@ class MessageBubble extends StatelessWidget {
                   bottomRight: Radius.circular(6),
                 ),
               ),
-              child: Text(
-                message.content,
-                style: const TextStyle(color: VektorColors.text, height: 1.45, fontSize: 15.5),
-              ),
+              child: message.content.startsWith('![')
+                  ? MarkdownBody(data: message.content, selectable: true, imageBuilder: (uri, title, alt) => Padding(padding: const EdgeInsets.only(top: 6), child: ClipRRect(borderRadius: BorderRadius.circular(12), child: _imageWidget(uri))))
+                  : Text(message.content, style: const TextStyle(color: VektorColors.text, height: 1.45, fontSize: 15.5)),
             )
           else ...[
             MarkdownBody(
@@ -78,6 +74,7 @@ class MessageBubble extends StatelessWidget {
                 listBullet: const TextStyle(color: VektorColors.text),
               ),
               selectable: true,
+              imageBuilder: (uri, title, alt) => Padding(padding: const EdgeInsets.only(top: 8), child: ClipRRect(borderRadius: BorderRadius.circular(12), child: _imageWidget(uri))),
             ),
             const SizedBox(height: 8),
             // Action chips like original: Копировать | Поделиться | Озвучить | Ещё раз
@@ -89,32 +86,26 @@ class MessageBubble extends StatelessWidget {
                 _chip(context, Icons.ios_share_rounded, 'Поделиться', () {
                   Share.share(message.content);
                 }),
-                _chip(context, Icons.volume_up_outlined, 'Озвучить', () {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Озвучка — скоро'), duration: Duration(seconds: 1)),
-                  );
+                _chip(context, Icons.volume_up_outlined, 'Озвучить', () async {
+                  final tts = FlutterTts();
+                  await tts.setLanguage('ru-RU');
+                  await tts.setSpeechRate(0.48);
+                  await tts.speak(message.content);
                 }),
                 _chip(context, Icons.refresh_rounded, 'Ещё раз', onRetry),
                 _chip(context, Icons.thumb_up_alt_outlined, 'Полезно', onLike),
                 _chip(context, Icons.thumb_down_alt_outlined, 'Плохо', onDislike),
               ],
             ),
-            if (provider != null || elapsed != null || source != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Text(
-                  [
-                    if (provider != null) provider,
-                    if (elapsed != null) '${elapsed}ms',
-                    if (source != null && source != 'cloud') source,
-                  ].where((e) => e.toString().isNotEmpty).join(' · '),
-                  style: const TextStyle(fontSize: 11, color: VektorColors.muted),
-                ),
-              ),
           ],
         ],
       ),
     );
+  }
+
+  Widget _imageWidget(Uri uri) {
+    if (uri.data != null) return Image.memory(uri.data!.contentAsBytes(), fit: BoxFit.contain);
+    return Image.network(uri.toString(), fit: BoxFit.contain);
   }
 
   Widget _chip(BuildContext context, IconData icon, String label, VoidCallback? onTap) {

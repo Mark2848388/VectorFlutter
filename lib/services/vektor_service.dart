@@ -87,9 +87,7 @@ class VektorService {
       final welcome = ChatMessage(
         id: _uuid.v4(),
         role: 'assistant',
-        content: 'Привет! Я **Vektor**. Основной движок — бесплатные модели через Cloudflare Worker.\n\n'
-            'Локальная модель пока в **бета**-режиме (учится на твоих ответах).\n\n'
-            'Выбери режим внизу и спрашивай о чём угодно.',
+        content: 'Привет! Я **Vektor**. Чем займёмся?',
         ts: DateTime.now(),
         meta: {'source': 'system', 'provider': 'Vektor'},
       );
@@ -176,7 +174,7 @@ class VektorService {
     for (final m in messages) {
       if (m.role == 'user' || m.role == 'assistant') {
         final src = m.meta?['source'];
-        if (src == 'system' || src == 'zip') continue;
+        if (src == 'system' || src == 'zip' || src == 'image') continue;
         history.add({'role': m.role, 'content': m.content});
       }
     }
@@ -292,6 +290,43 @@ class VektorService {
       _cancel = null;
       _notify();
     }
+  }
+
+
+  Future<ChatMessage> analyzeImage(Uint8List bytes, {String mimeType = 'image/jpeg', String prompt = 'Опиши изображение и помоги мне с ним.'}) async {
+    final session = currentSession!;
+    final encoded = base64Encode(bytes);
+    final user = ChatMessage(id: _uuid.v4(), role: 'user', content: '![Прикреплённое фото](data:$mimeType;base64,$encoded)\n\n$prompt', ts: DateTime.now(), meta: {'source': 'image'});
+    await store.addMessage(session.id, user); messages.add(user); _notify();
+    isThinking = true; _notify();
+    try {
+      final answer = await cloud.analyzeImage(bytes: bytes, mimeType: mimeType, prompt: prompt);
+      final reply = ChatMessage(id: _uuid.v4(), role: 'assistant', content: answer, ts: DateTime.now(), meta: {'source': 'vision', 'provider': 'Cloudflare Workers AI'});
+      await store.addMessage(session.id, reply); messages.add(reply); return reply;
+    } finally { isThinking = false; _notify(); }
+  }
+
+  Future<ChatMessage> generateImage(String prompt) async {
+    final session = currentSession!;
+    final user = ChatMessage(id: _uuid.v4(), role: 'user', content: 'Создай изображение: $prompt', ts: DateTime.now());
+    await store.addMessage(session.id, user); messages.add(user); isThinking = true; _notify();
+    try {
+      final dataUrl = await cloud.generateImage(prompt);
+      final reply = ChatMessage(id: _uuid.v4(), role: 'assistant', content: '![Сгенерированное изображение]($dataUrl)', ts: DateTime.now(), meta: {'source': 'image_generation', 'provider': 'Cloudflare Workers AI'});
+      await store.addMessage(session.id, reply); messages.add(reply); return reply;
+    } finally { isThinking = false; _notify(); }
+  }
+
+  Future<ChatMessage> searchWeb(String query) async {
+    final session = currentSession!;
+    final user = ChatMessage(id: _uuid.v4(), role: 'user', content: 'Найди в интернете: $query', ts: DateTime.now());
+    await store.addMessage(session.id, user); messages.add(user); isThinking = true; _notify();
+    try {
+      final results = await cloud.searchWeb(query);
+      final text = results.isEmpty ? 'По запросу ничего не найдено.' : results.asMap().entries.map((e) => '**${e.key + 1}. ${e.value['title'] ?? 'Без названия'}**\n\n${e.value['snippet'] ?? ''}\n\n[Открыть источник](${e.value['url']})').join('\n\n---\n\n');
+      final reply = ChatMessage(id: _uuid.v4(), role: 'assistant', content: text, ts: DateTime.now(), meta: {'source': 'web_search', 'provider': 'DuckDuckGo'});
+      await store.addMessage(session.id, reply); messages.add(reply); return reply;
+    } finally { isThinking = false; _notify(); }
   }
 
   Future<void> feedbackOnLast({required bool positive}) async {

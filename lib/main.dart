@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:sqflite/sqflite.dart' show databaseFactory;
 import 'package:sqflite_common_ffi_web/sqflite_ffi_web.dart' show databaseFactoryFfiWeb;
 import 'package:flutter/services.dart';
+import 'dart:typed_data';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart' show XFile;
 import 'core/local_model.dart';
@@ -155,6 +156,22 @@ class VektorController extends ChangeNotifier {
     } finally {
       _safeNotify();
     }
+  }
+
+
+  Future<void> analyzeImage(Uint8List bytes, {String mimeType = 'image/jpeg'}) async {
+    await service.analyzeImage(bytes, mimeType: mimeType);
+    _safeNotify();
+  }
+
+  Future<void> generateImage(String prompt) async {
+    await service.generateImage(prompt);
+    _safeNotify();
+  }
+
+  Future<void> searchWeb(String query) async {
+    await service.searchWeb(query);
+    _safeNotify();
   }
 
   void cancel() {

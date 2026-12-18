@@ -10,7 +10,7 @@ import '../theme/vektor_theme.dart';
 const Map<EngineMode, String> _engineLabels = {
   EngineMode.cloud: 'Cloudflare (основной)',
   EngineMode.hybrid: 'Гибрид (облако → локальная)',
-  EngineMode.local: 'Только локальная (бета)',
+  EngineMode.local: 'Только локальная',
 };
 
 class SideDrawer extends StatelessWidget {
@@ -46,7 +46,7 @@ class SideDrawer extends StatelessWidget {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'Cloudflare · локальная бета: ${ctrl.model.size}',
+                    'Локальные данные: ${ctrl.model.size}',
                     style: const TextStyle(fontSize: 12, color: VektorColors.muted),
                   ),
                 ],
@@ -161,7 +161,7 @@ class SideDrawer extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.all(12),
               child: Text(
-                'Основной ИИ: Cloudflare Worker\nЛокальная модель — бета, учится на ответах',
+                'Vektor',
                 style: TextStyle(fontSize: 11, color: VektorColors.muted.withValues(alpha: 0.8), height: 1.4),
                 textAlign: TextAlign.center,
               ),
