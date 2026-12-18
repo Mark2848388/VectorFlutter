@@ -1,7 +1,7 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
 class MemoryItem {
@@ -108,8 +108,7 @@ class VektorStore {
   final _uuid = const Uuid();
 
   Future<void> init() async {
-    final dir = await getApplicationDocumentsDirectory();
-    final path = p.join(dir.path, 'vektor.db');
+    final path = kIsWeb ? 'vektor.db' : p.join(await getDatabasesPath(), 'vektor.db');
     _db = await openDatabase(
       path,
       version: 1,

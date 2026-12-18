@@ -1,5 +1,5 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:cross_file/cross_file.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../../core/memory.dart';
@@ -23,7 +23,7 @@ class _ChatScreenState extends State<ChatScreen> {
   final _scroll = ScrollController();
   bool _busy = false;
   bool _showZipBanner = false;
-  File? _lastZip;
+  XFile? _lastZip;
 
   @override
   void dispose() {
@@ -68,7 +68,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final ctrl = context.read<VektorController>();
     setState(() => _busy = true);
     try {
-      final file = await ctrl.createExportZip() as File;
+      final file = await ctrl.createExportZip() as XFile;
       setState(() {
         _lastZip = file;
         _showZipBanner = true;
@@ -77,7 +77,7 @@ class _ChatScreenState extends State<ChatScreen> {
         id: DateTime.now().millisecondsSinceEpoch.toString(),
         role: 'assistant',
         content: '📦 **ZIP готов и выдан в чат**\n\n'
-            'Файл: `${file.path.split(Platform.pathSeparator).last}`\n\n'
+            'Файл: `${file.name}`\n\n'
             'Содержит базу знаний, текущий чат и сводку сессий.\n'
             'Нажми **Поделиться**, чтобы сохранить или отправить.',
         ts: DateTime.now(),
@@ -193,7 +193,7 @@ class _ChatScreenState extends State<ChatScreen> {
               child: ListTile(
                 leading: const Icon(Icons.folder_zip, color: VektorColors.accent),
                 title: Text(
-                  _lastZip!.path.split(Platform.pathSeparator).last,
+                  _lastZip!.name,
                   style: const TextStyle(fontSize: 14),
                 ),
                 subtitle: const Text('ZIP готов — поделиться', style: TextStyle(fontSize: 12)),

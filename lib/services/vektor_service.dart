@@ -1,9 +1,7 @@
 import 'dart:convert';
-import 'dart:io';
 import 'package:archive/archive.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:path/path.dart' as p;
 import 'package:share_plus/share_plus.dart';
+import 'package:cross_file/cross_file.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import '../core/local_model.dart';
@@ -67,10 +65,9 @@ class VektorService {
     final base = prefs.getString('vk_cloud_base');
     if (base != null && base.isNotEmpty) cloud.baseUrl = base;
 
-    final dir = await getApplicationDocumentsDirectory();
-    final kbFile = File(p.join(dir.path, 'vektor_kb.json'));
-    if (await kbFile.exists()) {
-      localModel.loadFromJson(await kbFile.readAsString());
+    final savedKb = prefs.getString('vk_kb');
+    if (savedKb != null && savedKb.isNotEmpty) {
+      localModel.loadFromJson(savedKb);
     }
 
     final sessions = await store.listSessions();
@@ -116,9 +113,8 @@ class VektorService {
   }
 
   Future<void> _persistKb() async {
-    final dir = await getApplicationDocumentsDirectory();
-    final f = File(p.join(dir.path, 'vektor_kb.json'));
-    await f.writeAsString(localModel.exportJson());
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('vk_kb', localModel.exportJson());
   }
 
   void cancel() {
@@ -330,12 +326,13 @@ class VektorService {
     }
   }
 
-  Future<File> createExportZip() async {
+  Future<XFile> createExportZip() async {
     final archive = Archive();
     final now = DateTime.now().toIso8601String().replaceAll(':', '-');
 
     final kbJson = localModel.exportJson();
-    archive.addFile(ArchiveFile('knowledge_base.json', kbJson.length, utf8.encode(kbJson)));
+    final kbBytes = utf8.encode(kbJson);
+    archive.addFile(ArchiveFile('knowledge_base.json', kbBytes.length, kbBytes));
 
     final sessions = await store.listSessions();
     final summary = {
@@ -347,7 +344,8 @@ class VektorService {
       'sessions': sessions.map((s) => s.toMap()).toList(),
     };
     final summaryStr = const JsonEncoder.withIndent('  ').convert(summary);
-    archive.addFile(ArchiveFile('sessions_summary.json', summaryStr.length, utf8.encode(summaryStr)));
+    final summaryBytes = utf8.encode(summaryStr);
+    archive.addFile(ArchiveFile('sessions_summary.json', summaryBytes.length, summaryBytes));
 
     if (currentSession != null) {
       final msgs = messages.map((m) => {
@@ -360,22 +358,25 @@ class VektorService {
         'session': currentSession!.toMap(),
         'messages': msgs,
       });
-      archive.addFile(ArchiveFile('current_chat.json', chatStr.length, utf8.encode(chatStr)));
+      final chatBytes = utf8.encode(chatStr);
+      archive.addFile(ArchiveFile('current_chat.json', chatBytes.length, chatBytes));
     }
 
     final readme = 'VEKTOR Export\nДата: $now\nДвижок: ${engineMode.name}\nЛокальных знаний: ${localModel.size}\n';
-    archive.addFile(ArchiveFile('README.txt', readme.length, utf8.encode(readme)));
+    final readmeBytes = utf8.encode(readme);
+    archive.addFile(ArchiveFile('README.txt', readmeBytes.length, readmeBytes));
 
     final zipData = ZipEncoder().encode(archive)!;
-    final dir = await getTemporaryDirectory();
-    final file = File(p.join(dir.path, 'vektor_export_$now.zip'));
-    await file.writeAsBytes(zipData);
-    return file;
+    return XFile.fromData(
+      zipData,
+      mimeType: 'application/zip',
+      name: 'vektor_export_$now.zip',
+    );
   }
 
-  Future<void> shareZip(File file) async {
+  Future<void> shareZip(XFile file) async {
     await Share.shareXFiles(
-      [XFile(file.path)],
+      [file],
       text: 'Экспорт Вектор',
     );
   }

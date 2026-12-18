@@ -1,17 +1,25 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:sqflite/sqflite.dart' show databaseFactory;
+import 'package:sqflite_common_ffi_web/sqflite_ffi_web.dart' show databaseFactoryFfiWeb;
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'services/vektor_service.dart';
 import 'ui/screens/chat_screen.dart';
 import 'ui/theme/vektor_theme.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
-    statusBarColor: Colors.transparent,
-    statusBarIconBrightness: Brightness.light,
-    systemNavigationBarColor: VektorColors.bg,
-  ));
+  if (kIsWeb) {
+    databaseFactory = databaseFactoryFfiWeb;
+  }
+  if (!kIsWeb) {
+    SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: Brightness.light,
+      systemNavigationBarColor: VektorColors.bg,
+    ));
+  }
   runApp(const VektorApp());
 }
 
