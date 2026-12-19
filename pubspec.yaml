@@ -1,7 +1,7 @@
 name: vektor
 description: VEKTOR — Hybrid local intelligence. On-device adaptive model that learns from you. No servers required for core intelligence.
 publish_to: 'none'
-version: 6.0.0+1
+version: 7.0.0+1
 
 environment:
   sdk: '>=3.8.0 <4.0.0'
@@ -24,7 +24,8 @@ dependencies:
   http: ^1.2.2
   image_picker: ^1.1.2
   speech_to_text: ^7.0.0
-  flutter_tts: ^4.2.3
+  flutter_tts: ^4.2.0
+  url_launcher: ^6.3.1
 
 dev_dependencies:
   flutter_test:

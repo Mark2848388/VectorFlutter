@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import '../core/modes.dart';
 
@@ -24,9 +23,13 @@ class CloudClient {
   String baseUrl;
   String preferredModel;
 
+  /// Модель для запросов с фото (Worker должен направлять её на vision-провайдера)
+  String visionModel;
+
   CloudClient({
     this.baseUrl = kDefaultCloudBase,
     this.preferredModel = 'openai/gpt-oss-120b',
+    this.visionModel = 'google/gemma-3-27b-it:free',
   });
 
   Uri get _chatUri {
@@ -50,24 +53,28 @@ class CloudClient {
 
   /// OpenAI-compatible chat completions through the FREE_ONLY Worker.
   Future<CloudReply> chat({
-    required List<Map<String, String>> messages,
+    required List<Map<String, dynamic>> messages,
     required String modeId,
     List<String> memories = const [],
+    String? extraContext,
+    bool hasImage = false,
     CancelToken? cancel,
   }) async {
     final mode = kModes[modeId] ?? kModes['fast']!;
-    final sys = buildSystemPrompt(modeId, memories: memories);
+    var sys = buildSystemPrompt(modeId, memories: memories);
+    if (extraContext != null && extraContext.isNotEmpty) sys = '$sys\n\n$extraContext';
 
-    final fullMessages = <Map<String, String>>[
+    final fullMessages = <Map<String, dynamic>>[
       {'role': 'system', 'content': sys},
       ...messages,
     ];
 
     final body = {
-      'model': preferredModel,
+      'model': hasImage ? visionModel : preferredModel,
       'temperature': mode.temperature,
       'max_tokens': mode.maxTokens,
       'messages': fullMessages,
+      if (hasImage) 'vektor': {'vision': true},
     };
 
     final started = DateTime.now();
@@ -122,64 +129,80 @@ class CloudClient {
       elapsedMs: elapsed,
     );
   }
+}
 
-  Future<String> analyzeImage({required Uint8List bytes, required String mimeType, String prompt = 'Опиши это изображение и ответь на мой вопрос.'}) async {
-    final dataUrl = 'data:$mimeType;base64,${base64Encode(bytes)}';
-    final response = await http.post(
-      _chatUri,
-      headers: {'content-type': 'application/json', 'authorization': 'Bearer vektor'},
-      body: jsonEncode({
-        'model': preferredModel,
-        'max_tokens': 1800,
-        'messages': [
-          {'role': 'user', 'content': [
-            {'type': 'text', 'text': prompt},
-            {'type': 'image_url', 'image_url': {'url': dataUrl}},
-          ]},
-        ],
-      }),
-    ).timeout(const Duration(seconds: 120));
-    final json = _decodeResponse(response);
-    if (response.statusCode != 200) throw Exception(_errorMessage(json, response.statusCode));
-    final choices = json['choices'];
-    if (choices is! List || choices.isEmpty) throw Exception('Пустой ответ Vision');
-    return ((choices.first as Map)['message'] as Map)['content']?.toString() ?? 'Не удалось прочитать изображение';
-  }
-
+extension CloudTools on CloudClient {
+  /// Генерация картинки на Worker (Flux). Возвращает base64 PNG/JPEG.
   Future<String> generateImage(String prompt) async {
-    final uri = Uri.parse('${baseUrl.replaceAll(RegExp(r'/+$'), '')}/images/generations');
-    final response = await http.post(uri,
-      headers: {'content-type': 'application/json', 'authorization': 'Bearer vektor'},
-      body: jsonEncode({'prompt': prompt, 'steps': 4}),
-    ).timeout(const Duration(seconds: 180));
-    final json = _decodeResponse(response);
-    if (response.statusCode != 200) throw Exception(_errorMessage(json, response.statusCode));
-    final data = json['data'];
-    if (data is! List || data.isEmpty || data.first['b64_json'] == null) throw Exception('Сервер не вернул изображение');
-    return 'data:image/jpeg;base64,${data.first['b64_json']}';
+    final b = baseUrl.replaceAll(RegExp(r'/+$'), '');
+    final resp = await http
+        .post(
+          Uri.parse('$b/images/generations'),
+          headers: {'content-type': 'application/json', 'authorization': 'Bearer vektor'},
+          body: jsonEncode({'prompt': prompt, 'steps': 6}),
+        )
+        .timeout(const Duration(seconds: 90));
+    final j = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+    if (resp.statusCode != 200) {
+      final err = j['error'];
+      throw Exception(err is Map ? (err['message'] ?? 'HTTP ${resp.statusCode}') : 'HTTP ${resp.statusCode}');
+    }
+    final data = j['data'];
+    final b64 = (data is List && data.isNotEmpty) ? data[0]['b64_json'] as String? : null;
+    if (b64 == null || b64.isEmpty) throw Exception('Модель не вернула изображение');
+    return b64;
   }
 
-  Future<List<Map<String, dynamic>>> searchWeb(String query) async {
-    final uri = Uri.parse('${baseUrl.replaceAll(RegExp(r'/+$'), '')}/search');
-    final response = await http.post(uri,
-      headers: {'content-type': 'application/json', 'authorization': 'Bearer vektor'},
-      body: jsonEncode({'query': query}),
-    ).timeout(const Duration(seconds: 30));
-    final json = _decodeResponse(response);
-    if (response.statusCode != 200) throw Exception(_errorMessage(json, response.statusCode));
-    return (json['results'] as List? ?? const []).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+  /// Поиск через Worker (запасной вариант)
+  Future<List<Map<String, String>>> searchViaWorker(String query) async {
+    final b = baseUrl.replaceAll(RegExp(r'/+$'), '');
+    final resp = await http
+        .post(
+          Uri.parse('$b/search'),
+          headers: {'content-type': 'application/json', 'authorization': 'Bearer vektor'},
+          body: jsonEncode({'query': query}),
+        )
+        .timeout(const Duration(seconds: 15));
+    if (resp.statusCode != 200) return [];
+    final j = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+    final list = (j['results'] as List?) ?? [];
+    return [
+      for (final e in list)
+        {
+          'title': e['title'].toString(),
+          'url': e['url'].toString(),
+          'snippet': e['snippet'].toString(),
+        }
+    ];
   }
+}
 
-  Map<String, dynamic> _decodeResponse(http.Response response) {
-    try { return jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>; }
-    catch (_) { throw Exception('Сервер вернул некорректный ответ (HTTP ${response.statusCode})'); }
+/// Короткий разовый запрос без системного промпта режима (перевод, подготовка промпта и т.п.)
+extension CloudQuick on CloudClient {
+  Future<String> quick(String instruction, String input, {int maxTokens = 200}) async {
+    final b = baseUrl.replaceAll(RegExp(r'/+$'), '');
+    final resp = await http
+        .post(
+          Uri.parse('$b/chat/completions'),
+          headers: {'content-type': 'application/json', 'authorization': 'Bearer vektor'},
+          body: jsonEncode({
+            'model': preferredModel,
+            'temperature': 0.3,
+            'max_tokens': maxTokens,
+            'messages': [
+              {'role': 'system', 'content': instruction},
+              {'role': 'user', 'content': input},
+            ],
+          }),
+        )
+        .timeout(const Duration(seconds: 40));
+    final j = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+    final choices = j['choices'];
+    if (choices is List && choices.isNotEmpty) {
+      return ((choices[0]['message']?['content']) as String? ?? '').trim();
+    }
+    throw Exception('Пустой ответ');
   }
-
-  String _errorMessage(Map<String, dynamic> json, int status) {
-    final error = json['error'];
-    return error is Map ? (error['message']?.toString() ?? 'HTTP $status') : (error?.toString() ?? 'HTTP $status');
-  }
-
 }
 
 class CancelledException implements Exception {

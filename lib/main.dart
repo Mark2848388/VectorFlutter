@@ -4,12 +4,12 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:sqflite/sqflite.dart' show databaseFactory;
 import 'package:sqflite_common_ffi_web/sqflite_ffi_web.dart' show databaseFactoryFfiWeb;
 import 'package:flutter/services.dart';
-import 'dart:typed_data';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart' show XFile;
 import 'core/local_model.dart';
 import 'core/memory.dart';
 import 'services/vektor_service.dart';
+import 'services/voice_service.dart';
 import 'ui/screens/chat_screen.dart';
 import 'ui/theme/vektor_theme.dart';
 
@@ -150,28 +150,33 @@ class VektorController extends ChangeNotifier {
   bool get isThinking => service.isThinking;
   List<ThinkStep> get thinkingSteps => service.thinkingSteps;
 
-  Future<void> send(String text) async {
+  bool get webSearchOn => service.webSearchOn;
+  VoiceService get voice => service.voice;
+
+  void toggleWebSearch() {
+    service.webSearchOn = !service.webSearchOn;
+    _safeNotify();
+  }
+
+  Future<ChatMessage> sendRaw(String text, {List<String> images = const [], String? modeOverride}) async {
     try {
-      await service.send(text);
+      return await service.send(
+        text,
+        imagesB64: images,
+        webSearch: service.webSearchOn,
+        modeOverride: modeOverride,
+      );
     } finally {
       _safeNotify();
     }
   }
 
-
-  Future<void> analyzeImage(Uint8List bytes, {String mimeType = 'image/jpeg'}) async {
-    await service.analyzeImage(bytes, mimeType: mimeType);
-    _safeNotify();
-  }
-
-  Future<void> generateImage(String prompt) async {
-    await service.generateImage(prompt);
-    _safeNotify();
-  }
-
-  Future<void> searchWeb(String query) async {
-    await service.searchWeb(query);
-    _safeNotify();
+  Future<void> send(String text, {List<String> images = const []}) async {
+    try {
+      await service.send(text, imagesB64: images, webSearch: service.webSearchOn);
+    } finally {
+      _safeNotify();
+    }
   }
 
   void cancel() {

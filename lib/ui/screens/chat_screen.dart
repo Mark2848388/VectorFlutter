@@ -1,9 +1,9 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:image_picker/image_picker.dart';
-import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'package:cross_file/cross_file.dart';
+import 'dart:convert';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import '../../core/memory.dart';
 import '../../core/modes.dart';
@@ -13,6 +13,7 @@ import '../theme/vektor_theme.dart';
 import '../widgets/message_bubble.dart';
 import '../widgets/side_drawer.dart';
 import '../widgets/thinking_panel.dart';
+import 'voice_screen.dart';
 
 class ChatScreen extends StatefulWidget {
   const ChatScreen({super.key});
@@ -27,9 +28,9 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _busy = false;
   bool _showZipBanner = false;
   XFile? _lastZip;
-  final ImagePicker _picker = ImagePicker();
-  final stt.SpeechToText _speech = stt.SpeechToText();
-  bool _listening = false;
+  final List<String> _images = []; // base64 JPEG
+  final _picker = ImagePicker();
+  bool _dictating = false;
 
   @override
   void dispose() {
@@ -40,12 +41,16 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _send() async {
     final text = _ctrl.text.trim();
-    if (text.isEmpty || _busy) return;
+    if ((text.isEmpty && _images.isEmpty) || _busy) return;
     _ctrl.clear();
-    setState(() => _busy = true);
+    final imgs = List<String>.from(_images);
+    setState(() {
+      _images.clear();
+      _busy = true;
+    });
     final ctrl = context.read<VektorController>();
     try {
-      await ctrl.send(text);
+      await ctrl.send(text, images: imgs);
       _scrollToEnd();
     } on CancelledException {
       // пользователь сам отменил запрос — ошибку не показываем
@@ -60,6 +65,116 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  Future<void> _pickImage(ImageSource src) async {
+    try {
+      final files = src == ImageSource.gallery
+          ? await _picker.pickMultiImage(maxWidth: 1280, maxHeight: 1280, imageQuality: 72, limit: 4)
+          : [
+              if (await _picker.pickImage(
+                    source: src,
+                    maxWidth: 1280,
+                    maxHeight: 1280,
+                    imageQuality: 72,
+                  )
+                  case final f?)
+                f
+            ];
+      for (final f in files) {
+        final bytes = await f.readAsBytes();
+        if (_images.length < 4) _images.add(base64Encode(bytes));
+      }
+      if (mounted) setState(() {});
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Не удалось выбрать фото: $e')));
+      }
+    }
+  }
+
+  void _showPlusMenu() {
+    final ctrl = context.read<VektorController>();
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: VektorColors.panel,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 8),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Фото из галереи'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _pickImage(ImageSource.gallery);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('Сделать снимок'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _pickImage(ImageSource.camera);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.brush_outlined),
+              title: const Text('Нарисовать изображение'),
+              subtitle: const Text('Опиши картинку — я её создам', style: TextStyle(fontSize: 12)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _ctrl.text = 'Нарисуй ';
+                _ctrl.selection = TextSelection.collapsed(offset: _ctrl.text.length);
+              },
+            ),
+            ListTile(
+              leading: Icon(Icons.public, color: ctrl.webSearchOn ? VektorColors.accent : null),
+              title: Text(ctrl.webSearchOn ? 'Поиск в интернете: включён' : 'Поиск в интернете: выключен'),
+              onTap: () {
+                ctrl.toggleWebSearch();
+                Navigator.pop(ctx);
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _dictate() async {
+    final voice = context.read<VektorController>().voice;
+    if (_dictating) {
+      await voice.stopListening();
+      if (mounted) setState(() => _dictating = false);
+      return;
+    }
+    setState(() => _dictating = true);
+    final base = _ctrl.text.isEmpty ? '' : '${_ctrl.text.trim()} ';
+    try {
+      await voice.listen(
+        onResult: (text, isFinal) {
+          if (!mounted) return;
+          _ctrl.text = base + text;
+          _ctrl.selection = TextSelection.collapsed(offset: _ctrl.text.length);
+        },
+        onDone: () {
+          if (mounted) setState(() => _dictating = false);
+        },
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() => _dictating = false);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      }
+    }
+  }
+
+  void _openVoice() {
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => const VoiceScreen()));
+  }
+
   void _scrollToEnd() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scroll.hasClients) {
@@ -70,73 +185,6 @@ class _ChatScreenState extends State<ChatScreen> {
         );
       }
     });
-  }
-
-  Future<void> _showPlusMenu() async {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: VektorColors.panel,
-      builder: (sheetContext) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
-        ListTile(leading: const Icon(Icons.image_outlined), title: const Text('Создать изображение'), onTap: () { Navigator.pop(sheetContext); _askImagePrompt(); }),
-        ListTile(leading: const Icon(Icons.photo_library_outlined), title: const Text('Обработать фото'), onTap: () { Navigator.pop(sheetContext); _pickAndAnalyzeImage(); }),
-        ListTile(leading: const Icon(Icons.travel_explore), title: const Text('Поиск в интернете'), onTap: () { Navigator.pop(sheetContext); _askSearchQuery(); }),
-      ])),
-    );
-  }
-
-  Future<void> _askImagePrompt() async {
-    final prompt = await _askText('Создание изображения', 'Что нужно нарисовать?');
-    if (prompt == null || prompt.trim().isEmpty || !mounted) return;
-    await _runFeature(() => context.read<VektorController>().generateImage(prompt.trim()));
-  }
-
-  Future<void> _askSearchQuery() async {
-    final query = await _askText('Поиск в интернете', 'Что найти?');
-    if (query == null || query.trim().isEmpty || !mounted) return;
-    await _runFeature(() => context.read<VektorController>().searchWeb(query.trim()));
-  }
-
-  Future<String?> _askText(String title, String hint) async {
-    final field = TextEditingController();
-    return showDialog<String>(context: context, builder: (ctx) => AlertDialog(
-      backgroundColor: VektorColors.panel,
-      title: Text(title),
-      content: TextField(controller: field, autofocus: true, maxLines: 3, decoration: InputDecoration(hintText: hint)),
-      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')), TextButton(onPressed: () => Navigator.pop(ctx, field.text), child: const Text('Продолжить'))],
-    ));
-  }
-
-  Future<void> _pickAndAnalyzeImage() async {
-    try {
-      final file = await _picker.pickImage(source: ImageSource.gallery, imageQuality: 82, maxWidth: 1800);
-      if (file == null) return;
-      final bytes = await file.readAsBytes();
-      final ext = file.name.toLowerCase();
-      final mime = ext.endsWith('.png') ? 'image/png' : ext.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
-      await _runFeature(() => context.read<VektorController>().analyzeImage(bytes, mimeType: mime));
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Не удалось открыть фото: $e')));
-    }
-  }
-
-  Future<void> _runFeature(Future<void> Function() action) async {
-    if (_busy) return;
-    setState(() => _busy = true);
-    try { await action(); _scrollToEnd(); }
-    catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Ошибка: $e'), backgroundColor: VektorColors.error)); }
-    finally { if (mounted) setState(() => _busy = false); }
-  }
-
-  Future<void> _toggleVoice() async {
-    if (_listening) {
-      await _speech.stop();
-      if (mounted) setState(() => _listening = false);
-      return;
-    }
-    final available = await _speech.initialize(onStatus: (status) { if (status == 'done' && mounted) setState(() => _listening = false); }, onError: (_) { if (mounted) setState(() => _listening = false); });
-    if (!available) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Распознавание речи недоступно на устройстве'))); return; }
-    if (mounted) setState(() => _listening = true);
-    await _speech.listen(localeId: 'ru_RU', onResult: (result) { if (mounted) setState(() => _ctrl.text = result.recognizedWords); });
   }
 
   Future<void> _exportZip() async {
@@ -223,6 +271,7 @@ class _ChatScreenState extends State<ChatScreen> {
         onSelectSession: (s) async => ctrl.switchSession(s),
         onDeleteSession: (id) async => ctrl.deleteSession(id),
         onExportZip: _exportZip,
+        onVoice: _openVoice,
       ),
       appBar: AppBar(
         title: Row(
@@ -302,6 +351,7 @@ class _ChatScreenState extends State<ChatScreen> {
                       const SnackBar(content: Text('Скопировано'), duration: Duration(seconds: 1)),
                     );
                   },
+                  onSpeak: () => ctrl.voice.speak(m.content),
                   onLike: () => ctrl.feedbackOnLast(positive: true),
                   onDislike: () => ctrl.feedbackOnLast(positive: false),
                   onRetry: () {
@@ -350,8 +400,16 @@ class _ChatScreenState extends State<ChatScreen> {
                         ),
                       ),
                       const SizedBox(width: 6),
-                      // Mic placeholder
-                      _roundBtn(_listening ? Icons.mic : Icons.mic_none, _toggleVoice),
+                      // Диктовка
+                      _roundBtn(_dictating ? Icons.mic : Icons.mic_none, _dictate,
+                          color: _dictating ? VektorColors.accent : VektorColors.muted),
+                      const SizedBox(width: 6),
+                      // Голосовой режим
+                      _roundBtn(Icons.graphic_eq, _openVoice),
+                      if (ctrl.webSearchOn) ...[
+                        const SizedBox(width: 6),
+                        _roundBtn(Icons.public, _showPlusMenu, color: VektorColors.accent),
+                      ],
                       const Spacer(),
                       // Send / Stop
                       Material(
@@ -377,6 +435,42 @@ class _ChatScreenState extends State<ChatScreen> {
                       ),
                     ],
                   ),
+                  if (_images.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: SizedBox(
+                        height: 72,
+                        child: ListView(
+                          scrollDirection: Axis.horizontal,
+                          children: [
+                            for (var i = 0; i < _images.length; i++)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: Stack(
+                                  children: [
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(12),
+                                      child: Image.memory(base64Decode(_images[i]), width: 72, height: 72, fit: BoxFit.cover),
+                                    ),
+                                    Positioned(
+                                      right: 0,
+                                      top: 0,
+                                      child: GestureDetector(
+                                        onTap: () => setState(() => _images.removeAt(i)),
+                                        child: const CircleAvatar(
+                                          radius: 10,
+                                          backgroundColor: Colors.black54,
+                                          child: Icon(Icons.close, size: 12, color: Colors.white),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
                   const SizedBox(height: 8),
                   TextField(
                     controller: _ctrl,
@@ -385,7 +479,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     textInputAction: TextInputAction.send,
                     onSubmitted: (_) => _send(),
                     decoration: InputDecoration(
-                      hintText: 'Спросите о чём угодно',
+                      hintText: _images.isEmpty ? 'Спросите о чём угодно' : 'Что сделать с фото?',
                       filled: true,
                       fillColor: VektorColors.card,
                       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -396,12 +490,6 @@ class _ChatScreenState extends State<ChatScreen> {
                     ),
                     style: const TextStyle(color: VektorColors.text, fontSize: 15),
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Vektor',
-                    style: TextStyle(fontSize: 10, color: VektorColors.muted.withValues(alpha: 0.7)),
-                    textAlign: TextAlign.center,
-                  ),
                 ],
               ),
             ),
@@ -411,7 +499,7 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  Widget _roundBtn(IconData icon, VoidCallback onTap) {
+  Widget _roundBtn(IconData icon, VoidCallback onTap, {Color color = VektorColors.muted}) {
     return Material(
       color: VektorColors.card,
       shape: const CircleBorder(),
@@ -421,7 +509,7 @@ class _ChatScreenState extends State<ChatScreen> {
         child: SizedBox(
           width: 40,
           height: 40,
-          child: Icon(icon, size: 20, color: VektorColors.muted),
+          child: Icon(icon, size: 20, color: color),
         ),
       ),
     );

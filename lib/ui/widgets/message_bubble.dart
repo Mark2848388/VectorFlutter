@@ -1,8 +1,9 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
-import 'package:flutter_tts/flutter_tts.dart';
+import 'dart:convert';
 import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../core/memory.dart';
 import '../theme/vektor_theme.dart';
 
@@ -12,6 +13,7 @@ class MessageBubble extends StatelessWidget {
   final VoidCallback? onLike;
   final VoidCallback? onDislike;
   final VoidCallback? onRetry;
+  final VoidCallback? onSpeak;
 
   const MessageBubble({
     super.key,
@@ -20,18 +22,39 @@ class MessageBubble extends StatelessWidget {
     this.onLike,
     this.onDislike,
     this.onRetry,
+    this.onSpeak,
   });
 
   @override
   Widget build(BuildContext context) {
     final isUser = message.role == 'user';
+    final meta = message.meta;
+    final images = (meta?['images'] as List?)?.cast<String>() ?? const <String>[];
+    final imageB64 = meta?['image_b64'] as String?;
+    final sources = (meta?['sources'] as List?) ?? const [];
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 10),
       child: Column(
         crossAxisAlignment: isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         children: [
-          if (isUser)
+          if (isUser && images.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                alignment: WrapAlignment.end,
+                children: [
+                  for (final b in images)
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(14),
+                      child: Image.memory(base64Decode(b), width: 160, height: 160, fit: BoxFit.cover),
+                    ),
+                ],
+              ),
+            ),
+          if (isUser && message.content.isNotEmpty)
             Container(
               constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -44,9 +67,10 @@ class MessageBubble extends StatelessWidget {
                   bottomRight: Radius.circular(6),
                 ),
               ),
-              child: message.content.startsWith('![')
-                  ? MarkdownBody(data: message.content, selectable: true, imageBuilder: (uri, title, alt) => Padding(padding: const EdgeInsets.only(top: 6), child: ClipRRect(borderRadius: BorderRadius.circular(12), child: _imageWidget(uri))))
-                  : Text(message.content, style: const TextStyle(color: VektorColors.text, height: 1.45, fontSize: 15.5)),
+              child: Text(
+                message.content,
+                style: const TextStyle(color: VektorColors.text, height: 1.45, fontSize: 15.5),
+              ),
             )
           else ...[
             MarkdownBody(
@@ -74,8 +98,25 @@ class MessageBubble extends StatelessWidget {
                 listBullet: const TextStyle(color: VektorColors.text),
               ),
               selectable: true,
-              imageBuilder: (uri, title, alt) => Padding(padding: const EdgeInsets.only(top: 8), child: ClipRRect(borderRadius: BorderRadius.circular(12), child: _imageWidget(uri))),
             ),
+            if (imageB64 != null) _GeneratedImage(b64: imageB64),
+            if (sources.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              const Text('Источники', style: TextStyle(fontSize: 12, color: VektorColors.muted)),
+              for (var i = 0; i < sources.length; i++)
+                InkWell(
+                  onTap: () => launchUrl(Uri.parse(sources[i]['url'].toString()), mode: LaunchMode.externalApplication),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 3),
+                    child: Text(
+                      '[${i + 1}] ${sources[i]['title']}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13, color: VektorColors.accent),
+                    ),
+                  ),
+                ),
+            ],
             const SizedBox(height: 8),
             // Action chips like original: Копировать | Поделиться | Озвучить | Ещё раз
             Wrap(
@@ -86,12 +127,7 @@ class MessageBubble extends StatelessWidget {
                 _chip(context, Icons.ios_share_rounded, 'Поделиться', () {
                   Share.share(message.content);
                 }),
-                _chip(context, Icons.volume_up_outlined, 'Озвучить', () async {
-                  final tts = FlutterTts();
-                  await tts.setLanguage('ru-RU');
-                  await tts.setSpeechRate(0.48);
-                  await tts.speak(message.content);
-                }),
+                _chip(context, Icons.volume_up_outlined, 'Озвучить', onSpeak),
                 _chip(context, Icons.refresh_rounded, 'Ещё раз', onRetry),
                 _chip(context, Icons.thumb_up_alt_outlined, 'Полезно', onLike),
                 _chip(context, Icons.thumb_down_alt_outlined, 'Плохо', onDislike),
@@ -101,11 +137,6 @@ class MessageBubble extends StatelessWidget {
         ],
       ),
     );
-  }
-
-  Widget _imageWidget(Uri uri) {
-    if (uri.data != null) return Image.memory(uri.data!.contentAsBytes(), fit: BoxFit.contain);
-    return Image.network(uri.toString(), fit: BoxFit.contain);
   }
 
   Widget _chip(BuildContext context, IconData icon, String label, VoidCallback? onTap) {
@@ -126,6 +157,43 @@ class MessageBubble extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _GeneratedImage extends StatelessWidget {
+  final String b64;
+  const _GeneratedImage({required this.b64});
+
+  Future<void> _share(BuildContext context) async {
+    try {
+      await Share.shareXFiles([XFile.fromData(base64Decode(b64), mimeType: 'image/png', name: 'vektor_image.png')]);
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Не удалось поделиться: $e')));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(16),
+            child: Image.memory(base64Decode(b64), fit: BoxFit.cover),
+          ),
+          const SizedBox(height: 6),
+          TextButton.icon(
+            onPressed: () => _share(context),
+            icon: const Icon(Icons.save_alt_rounded, size: 18),
+            label: const Text('Сохранить / отправить'),
+          ),
+        ],
       ),
     );
   }

@@ -4,20 +4,14 @@ import 'package:provider/provider.dart';
 import '../../core/memory.dart';
 import '../../core/modes.dart';
 import '../../main.dart';
-import '../../services/vektor_service.dart';
 import '../theme/vektor_theme.dart';
-
-const Map<EngineMode, String> _engineLabels = {
-  EngineMode.cloud: 'Cloudflare (основной)',
-  EngineMode.hybrid: 'Гибрид (облако → локальная)',
-  EngineMode.local: 'Только локальная',
-};
 
 class SideDrawer extends StatelessWidget {
   final void Function(String mode) onNewChat;
   final void Function(ChatSession) onSelectSession;
   final void Function(String id) onDeleteSession;
   final VoidCallback onExportZip;
+  final VoidCallback onVoice;
 
   const SideDrawer({
     super.key,
@@ -25,6 +19,7 @@ class SideDrawer extends StatelessWidget {
     required this.onSelectSession,
     required this.onDeleteSession,
     required this.onExportZip,
+    required this.onVoice,
   });
 
   @override
@@ -43,11 +38,6 @@ class SideDrawer extends StatelessWidget {
                   const Text(
                     'Vektor',
                     style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, fontFamily: 'serif'),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Локальные данные: ${ctrl.model.size}',
-                    style: const TextStyle(fontSize: 12, color: VektorColors.muted),
                   ),
                 ],
               ),
@@ -78,37 +68,20 @@ class SideDrawer extends StatelessWidget {
               },
             ),
             ListTile(
+              leading: const Icon(Icons.graphic_eq, color: VektorColors.muted),
+              title: const Text('Голосовой режим'),
+              onTap: () {
+                Navigator.pop(context);
+                onVoice();
+              },
+            ),
+            ListTile(
               leading: const Icon(Icons.folder_zip_outlined, color: VektorColors.muted),
               title: const Text('Экспорт ZIP в чат'),
               onTap: () {
                 Navigator.pop(context);
                 onExportZip();
               },
-            ),
-            const Divider(color: VektorColors.border),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: Text('Движок', style: TextStyle(color: VektorColors.muted, fontSize: 12)),
-            ),
-            RadioGroup<EngineMode>(
-              groupValue: ctrl.engineMode,
-              onChanged: (v) {
-                if (v != null) ctrl.setEngineMode(v);
-              },
-              child: Column(
-                children: [
-                  for (final m in EngineMode.values)
-                    RadioListTile<EngineMode>(
-                      dense: true,
-                      value: m,
-                      activeColor: VektorColors.accent,
-                      title: Text(
-                        _engineLabels[m]!,
-                        style: const TextStyle(fontSize: 13.5),
-                      ),
-                    ),
-                ],
-              ),
             ),
             const Divider(color: VektorColors.border),
             const Padding(
@@ -156,14 +129,6 @@ class SideDrawer extends StatelessWidget {
                     },
                   );
                 },
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Text(
-                'Vektor',
-                style: TextStyle(fontSize: 11, color: VektorColors.muted.withValues(alpha: 0.8), height: 1.4),
-                textAlign: TextAlign.center,
               ),
             ),
           ],

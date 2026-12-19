@@ -8,6 +8,9 @@ import '../core/local_model.dart';
 import '../core/memory.dart';
 import '../core/modes.dart';
 import 'cloud_client.dart';
+import 'image_gen.dart';
+import 'web_search.dart';
+import 'voice_service.dart';
 
 enum EngineMode { cloud, local, hybrid }
 
@@ -38,6 +41,9 @@ class VektorService {
   final VektorStore store = VektorStore();
   final LocalVektorModel localModel = LocalVektorModel();
   final CloudClient cloud = CloudClient();
+  final WebSearch _search = WebSearch();
+  final VoiceService voice = VoiceService();
+  bool webSearchOn = false;
   final _uuid = const Uuid();
 
   ChatSession? currentSession;
@@ -61,11 +67,7 @@ class VektorService {
     await store.init();
     final prefs = await SharedPreferences.getInstance();
     currentModeId = prefs.getString('vk_mode') ?? 'think';
-    final eng = prefs.getString('vk_engine') ?? 'cloud';
-    engineMode = EngineMode.values.firstWhere(
-      (e) => e.name == eng,
-      orElse: () => EngineMode.cloud,
-    );
+    engineMode = EngineMode.cloud;
     final base = prefs.getString('vk_cloud_base');
     if (base != null && base.isNotEmpty) cloud.baseUrl = base;
 
@@ -81,21 +83,27 @@ class VektorService {
       currentSession = sessions.first;
       currentModeId = currentSession!.mode;
     }
-    messages = await store.getMessages(currentSession!.id);
+    messages = _visible(await store.getMessages(currentSession!.id));
 
     if (messages.isEmpty) {
       final welcome = ChatMessage(
         id: _uuid.v4(),
         role: 'assistant',
-        content: 'Привет! Я **Vektor**. Чем займёмся?',
+        content: 'Привет! Я **Vektor**. Спрашивай о чём угодно, пришли фото, попроси нарисовать картинку или найти что-то в интернете.',
         ts: DateTime.now(),
-        meta: {'source': 'system', 'provider': 'Vektor'},
+        meta: {'source': 'system'},
       );
       await store.addMessage(currentSession!.id, welcome);
       messages.add(welcome);
     }
     ready = true;
   }
+
+  /// Скрываем старые служебные сообщения прошлых версий
+  List<ChatMessage> _visible(List<ChatMessage> list) => list
+      .where((m) => !(m.meta?['source'] == 'system' &&
+          (m.content.contains('Cloudflare') || m.content.contains('бета'))))
+      .toList();
 
   Future<void> setMode(String modeId) async {
     if (!kModes.containsKey(modeId)) return;
@@ -139,25 +147,33 @@ class VektorService {
     _notify();
   }
 
-  Future<ChatMessage> send(String text) async {
+  /// Фото-вложения, ожидающие отправки (base64 JPEG)
+  Future<ChatMessage> send(
+    String text, {
+    List<String> imagesB64 = const [],
+    bool webSearch = false,
+    String? modeOverride,
+  }) async {
     final session = currentSession!;
+    final modeId = modeOverride ?? currentModeId;
     final userMsg = ChatMessage(
       id: _uuid.v4(),
       role: 'user',
       content: text,
       ts: DateTime.now(),
+      meta: imagesB64.isEmpty ? null : {'images': imagesB64},
     );
     await store.addMessage(session.id, userMsg);
     messages.add(userMsg);
     _notify();
 
-    if (localModel.tryLearnFromCommand(text)) {
+    if (imagesB64.isEmpty && localModel.tryLearnFromCommand(text)) {
       final reply = ChatMessage(
         id: _uuid.v4(),
         role: 'assistant',
-        content: '✅ Запомнил в локальную модель (бета).',
+        content: '✅ Запомнил.',
         ts: DateTime.now(),
-        meta: {'source': 'local_teach', 'provider': 'LocalBeta'},
+        meta: {'source': 'local_teach'},
       );
       await store.addMessage(session.id, reply);
       messages.add(reply);
@@ -170,108 +186,19 @@ class VektorService {
     _cancel = cancelToken;
     _notify();
 
-    final history = <Map<String, String>>[];
-    for (final m in messages) {
-      if (m.role == 'user' || m.role == 'assistant') {
-        final src = m.meta?['source'];
-        if (src == 'system' || src == 'zip' || src == 'image') continue;
-        history.add({'role': m.role, 'content': m.content});
-      }
-    }
-    if (history.isEmpty || history.last['content'] != text) {
-      history.add({'role': 'user', 'content': text});
-    }
-
     try {
-      _setSteps([
-        ThinkStep(title: 'Читаю запрос', detail: 'Подбираю объяснение под ${kModes[currentModeId]?.title ?? currentModeId}', active: true),
-        ThinkStep(title: 'Смотрю в памяти', detail: 'Ищу релевантное…'),
-        ThinkStep(title: 'Выбираю бесплатную модель и пишу ответ', detail: 'Отправляю запрос…'),
-      ]);
-
-      await Future.delayed(const Duration(milliseconds: 280));
-      if (cancelToken.isCancelled) throw CancelledException();
-
-      final memHits = await store.searchMemory(text, k: 5);
-      final memTexts = memHits.map((e) => e.text).toList();
-
-      _setSteps([
-        ThinkStep(title: 'Читаю запрос', detail: 'Готово', done: true),
-        ThinkStep(
-          title: 'Смотрю в памяти',
-          detail: memTexts.isEmpty ? 'Ничего подходящего' : 'Нашёл ${memTexts.length}',
-          done: true,
-        ),
-        ThinkStep(title: 'Выбираю бесплатную модель и пишу ответ', detail: 'Отправляю запрос…', active: true),
-      ]);
-
       ChatMessage assistantMsg;
 
-      if (engineMode == EngineMode.local) {
-        final r = await localModel.generate(text, mode: currentModeId);
-        assistantMsg = ChatMessage(
-          id: _uuid.v4(),
-          role: 'assistant',
-          content: r.reply,
-          ts: DateTime.now(),
-          meta: {
-            'source': 'local',
-            'provider': 'LocalBeta',
-            'confidence': r.confidence,
-            'matchedId': r.matchedId,
-            'elapsed_ms': 0,
-          },
-        );
+      if (imagesB64.isEmpty && ImageGen.isImageRequest(text)) {
+        assistantMsg = await _generateImage(text, cancelToken);
       } else {
-        try {
-          final reply = await cloud.chat(
-            messages: history,
-            modeId: currentModeId,
-            memories: memTexts,
-            cancel: cancelToken,
-          );
-          assistantMsg = ChatMessage(
-            id: _uuid.v4(),
-            role: 'assistant',
-            content: reply.text,
-            ts: DateTime.now(),
-            meta: {
-              'source': 'cloud',
-              'provider': reply.provider ?? 'Cloud',
-              'model': reply.model,
-              'elapsed_ms': reply.elapsedMs,
-            },
-          );
-          if (reply.text.length > 40) {
-            localModel.observeTurn(text, reply.text);
-            await _persistKb();
-          }
-        } on CancelledException {
-          rethrow;
-        } catch (e) {
-          if (engineMode == EngineMode.hybrid) {
-            _setSteps([
-              ThinkStep(title: 'Читаю запрос', done: true),
-              ThinkStep(title: 'Смотрю в памяти', done: true),
-              ThinkStep(title: 'Облако недоступно', detail: '$e', done: true),
-              ThinkStep(title: 'Локальная бета-модель', detail: 'Отвечаю офлайн…', active: true),
-            ]);
-            final r = await localModel.generate(text, mode: currentModeId);
-            assistantMsg = ChatMessage(
-              id: _uuid.v4(),
-              role: 'assistant',
-              content: '⚠️ Облако недоступно, ответила локальная бета:\n\n${r.reply}',
-              ts: DateTime.now(),
-              meta: {
-                'source': 'local_fallback',
-                'provider': 'LocalBeta',
-                'error': e.toString(),
-              },
-            );
-          } else {
-            rethrow;
-          }
-        }
+        assistantMsg = await _answer(
+          text,
+          modeId: modeId,
+          imagesB64: imagesB64,
+          webSearch: webSearch,
+          cancelToken: cancelToken,
+        );
       }
 
       if (cancelToken.isCancelled) throw CancelledException();
@@ -279,10 +206,10 @@ class VektorService {
       messages.add(assistantMsg);
 
       if (session.title == 'Новый чат' || session.title == 'Главный чат') {
-        session.title = text.length > 40 ? '${text.substring(0, 37)}…' : text;
+        final t = text.isEmpty ? 'Фото' : text;
+        session.title = t.length > 40 ? '${t.substring(0, 37)}…' : t;
         await store.updateSession(session);
       }
-
       return assistantMsg;
     } finally {
       isThinking = false;
@@ -292,41 +219,156 @@ class VektorService {
     }
   }
 
-
-  Future<ChatMessage> analyzeImage(Uint8List bytes, {String mimeType = 'image/jpeg', String prompt = 'Опиши изображение и помоги мне с ним.'}) async {
-    final session = currentSession!;
-    final encoded = base64Encode(bytes);
-    final user = ChatMessage(id: _uuid.v4(), role: 'user', content: '![Прикреплённое фото](data:$mimeType;base64,$encoded)\n\n$prompt', ts: DateTime.now(), meta: {'source': 'image'});
-    await store.addMessage(session.id, user); messages.add(user); _notify();
-    isThinking = true; _notify();
+  Future<ChatMessage> _generateImage(String text, CancelToken cancel) async {
+    final raw = ImageGen.extractPrompt(text);
+    if (raw.isEmpty) {
+      return ChatMessage(
+        id: _uuid.v4(),
+        role: 'assistant',
+        content: 'Опиши, что нарисовать. Например: «нарисуй кота-астронавта в стиле аниме».',
+        ts: DateTime.now(),
+        meta: {'source': 'image'},
+      );
+    }
+    _setSteps([
+      ThinkStep(title: 'Придумываю композицию', detail: raw, active: true),
+      ThinkStep(title: 'Рисую изображение'),
+    ]);
+    var prompt = raw;
     try {
-      final answer = await cloud.analyzeImage(bytes: bytes, mimeType: mimeType, prompt: prompt);
-      final reply = ChatMessage(id: _uuid.v4(), role: 'assistant', content: answer, ts: DateTime.now(), meta: {'source': 'vision', 'provider': 'Cloudflare Workers AI'});
-      await store.addMessage(session.id, reply); messages.add(reply); return reply;
-    } finally { isThinking = false; _notify(); }
+      final en = await cloud.quick(
+        'Ты помогаешь генерировать изображения. Переведи и улучши описание картинки для нейросети: '
+        'ответ — только один английский промпт (до 60 слов) с деталями стиля, света и композиции, без кавычек и пояснений.',
+        raw,
+      );
+      if (en.isNotEmpty && en.length < 700) prompt = en;
+    } catch (_) {}
+    if (cancel.isCancelled) throw CancelledException();
+    _setSteps([
+      ThinkStep(title: 'Придумываю композицию', done: true),
+      ThinkStep(title: 'Рисую изображение', detail: 'Это займёт несколько секунд…', active: true),
+    ]);
+    String b64;
+    try {
+      final bytes = await ImageGen.download(ImageGen.buildUrl(prompt));
+      b64 = base64Encode(bytes);
+    } catch (_) {
+      // запасной вариант — Worker (Flux)
+      b64 = await cloud.generateImage(prompt);
+    }
+    if (cancel.isCancelled) throw CancelledException();
+    return ChatMessage(
+      id: _uuid.v4(),
+      role: 'assistant',
+      content: 'Готово. Если хочешь другой вариант — нажми «Ещё раз» или уточни описание.',
+      ts: DateTime.now(),
+      meta: {'source': 'image', 'image_b64': b64, 'image_prompt': raw},
+    );
   }
 
-  Future<ChatMessage> generateImage(String prompt) async {
-    final session = currentSession!;
-    final user = ChatMessage(id: _uuid.v4(), role: 'user', content: 'Создай изображение: $prompt', ts: DateTime.now());
-    await store.addMessage(session.id, user); messages.add(user); isThinking = true; _notify();
-    try {
-      final dataUrl = await cloud.generateImage(prompt);
-      final reply = ChatMessage(id: _uuid.v4(), role: 'assistant', content: '![Сгенерированное изображение]($dataUrl)', ts: DateTime.now(), meta: {'source': 'image_generation', 'provider': 'Cloudflare Workers AI'});
-      await store.addMessage(session.id, reply); messages.add(reply); return reply;
-    } finally { isThinking = false; _notify(); }
-  }
+  Future<ChatMessage> _answer(
+    String text, {
+    required String modeId,
+    required List<String> imagesB64,
+    required bool webSearch,
+    required CancelToken cancelToken,
+  }) async {
+    final useSearch = imagesB64.isEmpty && (webSearch || WebSearch.looksLikeSearch(text));
 
-  Future<ChatMessage> searchWeb(String query) async {
-    final session = currentSession!;
-    final user = ChatMessage(id: _uuid.v4(), role: 'user', content: 'Найди в интернете: $query', ts: DateTime.now());
-    await store.addMessage(session.id, user); messages.add(user); isThinking = true; _notify();
-    try {
-      final results = await cloud.searchWeb(query);
-      final text = results.isEmpty ? 'По запросу ничего не найдено.' : results.asMap().entries.map((e) => '**${e.key + 1}. ${e.value['title'] ?? 'Без названия'}**\n\n${e.value['snippet'] ?? ''}\n\n[Открыть источник](${e.value['url']})').join('\n\n---\n\n');
-      final reply = ChatMessage(id: _uuid.v4(), role: 'assistant', content: text, ts: DateTime.now(), meta: {'source': 'web_search', 'provider': 'DuckDuckGo'});
-      await store.addMessage(session.id, reply); messages.add(reply); return reply;
-    } finally { isThinking = false; _notify(); }
+    // история диалога: фото отправляем только из последнего сообщения
+    final history = <Map<String, dynamic>>[];
+    for (final m in imagesB64.isNotEmpty ? const <ChatMessage>[] : messages) {
+      if (m.role != 'user' && m.role != 'assistant') continue;
+      final src = m.meta?['source'];
+      if (src == 'system' || src == 'zip' || src == 'image') continue;
+      if (identical(m, messages.last) && m.role == 'user' && imagesB64.isNotEmpty) continue;
+      final hadImages = m.meta?['images'] is List;
+      history.add({
+        'role': m.role,
+        'content': hadImages ? '[фото] ${m.content}' : m.content,
+      });
+    }
+    if (imagesB64.isNotEmpty) {
+      history.add({
+        'role': 'user',
+        'content': [
+          {'type': 'text', 'text': '${text.isEmpty ? 'Опиши, что на фото.' : text} (Отвечай по-русски.)'},
+          for (final b in imagesB64)
+            {
+              'type': 'image_url',
+              'image_url': {'url': 'data:image/jpeg;base64,$b'},
+            },
+        ],
+      });
+    } else if (history.isEmpty || history.last['content'] != text) {
+      history.add({'role': 'user', 'content': text});
+    }
+
+    _setSteps([
+      ThinkStep(title: 'Читаю запрос', detail: 'Режим: ${kModes[modeId]?.title ?? modeId}', active: true),
+      if (imagesB64.isNotEmpty) ThinkStep(title: 'Разглядываю фото'),
+      if (useSearch) ThinkStep(title: 'Ищу в интернете'),
+      ThinkStep(title: 'Пишу ответ'),
+    ]);
+    await Future.delayed(const Duration(milliseconds: 200));
+    if (cancelToken.isCancelled) throw CancelledException();
+
+    final memHits = await store.searchMemory(text, k: 5);
+    final memTexts = memHits.map((e) => e.text).toList();
+
+    List<SearchHit> hits = [];
+    if (useSearch) {
+      _setSteps([
+        ThinkStep(title: 'Читаю запрос', done: true),
+        ThinkStep(title: 'Ищу в интернете', detail: WebSearch.cleanQuery(text), active: true),
+        ThinkStep(title: 'Пишу ответ'),
+      ]);
+      hits = await _search.search(text);
+      if (hits.isEmpty) {
+        try {
+          hits = [
+            for (final m in await cloud.searchViaWorker(WebSearch.cleanQuery(text)))
+              SearchHit(m['title']!, m['url']!, m['snippet']!)
+          ];
+        } catch (_) {}
+      }
+      if (cancelToken.isCancelled) throw CancelledException();
+    }
+
+    _setSteps([
+      ThinkStep(title: 'Читаю запрос', done: true),
+      if (useSearch)
+        ThinkStep(
+          title: 'Ищу в интернете',
+          detail: hits.isEmpty ? 'Ничего не нашёл' : 'Найдено: ${hits.length}',
+          done: true,
+        ),
+      ThinkStep(title: 'Пишу ответ', active: true),
+    ]);
+
+    final reply = await cloud.chat(
+      messages: history,
+      modeId: modeId,
+      memories: memTexts,
+      extraContext: hits.isEmpty ? null : WebSearch.toContext(hits),
+      hasImage: imagesB64.isNotEmpty,
+      cancel: cancelToken,
+    );
+    if (reply.text.length > 40 && imagesB64.isEmpty) {
+      localModel.observeTurn(text, reply.text);
+      await _persistKb();
+    }
+    return ChatMessage(
+      id: _uuid.v4(),
+      role: 'assistant',
+      content: reply.text,
+      ts: DateTime.now(),
+      meta: {
+        'source': 'cloud',
+        'model': reply.model,
+        if (hits.isNotEmpty) 'sources': hits.map((h) => h.toMap()).toList(),
+      },
+    );
   }
 
   Future<void> feedbackOnLast({required bool positive}) async {
@@ -366,7 +408,7 @@ class VektorService {
   Future<void> switchSession(ChatSession s) async {
     currentSession = s;
     currentModeId = s.mode;
-    messages = await store.getMessages(s.id);
+    messages = _visible(await store.getMessages(s.id));
   }
 
   Future<List<ChatSession>> listSessions() => store.listSessions();

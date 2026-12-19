@@ -1,0 +1,147 @@
+name: Vektor — Android APK и Web
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: vektor-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  analyze-and-test:
+    name: Анализ и тесты
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Install dependencies
+        run: flutter pub get
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+      - name: Tests
+        run: flutter test
+
+  build-android:
+    name: Android APK
+    needs: analyze-and-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Generate complete Android runner (Embedding v2)
+        run: flutter create . --platforms=android --org com.vektor
+      - name: Patch AndroidManifest (INTERNET permission + app name)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          m = Path('android/app/src/main/AndroidManifest.xml')
+          s = m.read_text()
+          perms = ''
+          for perm in ['INTERNET', 'RECORD_AUDIO']:
+              if 'android.permission.' + perm not in s:
+                  perms += '<uses-permission android:name="android.permission.' + perm + '"/>\n    '
+          if perms:
+              s = s.replace('<application', perms + '<application', 1)
+          if '<queries>' not in s:
+              q = '<queries>\n        <intent><action android:name="android.speech.RecognitionService"/></intent>\n    </queries>\n    '
+              s = s.replace('<application', q + '<application', 1)
+          s = s.replace('android:label="vektor"', 'android:label="Vektor"')
+          m.write_text(s)
+          PY
+          grep -n "INTERNET\|RECORD_AUDIO\|android:label" android/app/src/main/AndroidManifest.xml
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Flutter packages
+        run: flutter pub get
+      - name: Generate Android launcher icons
+        run: dart run flutter_launcher_icons
+      - name: Build APK
+        run: flutter build apk --release
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vektor-Android-APK
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  build-web:
+    name: Flutter Web
+    needs: analyze-and-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Generate Web runner
+        run: flutter create . --platforms=web
+      - name: Install Flutter packages
+        run: flutter pub get
+      - name: Prepare SQLite WASM and worker
+        run: dart run sqflite_common_ffi_web:setup
+      - name: Apply Vektor web branding
+        run: |
+          cp assets/vektor_icon.png web/favicon.png
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('web/index.html')
+          s = p.read_text()
+          s = s.replace('<title>vektor</title>', '<title>Vektor</title>')
+          s = s.replace('href="favicon.png"', 'href="favicon.png"')
+          p.write_text(s)
+          PY
+      - name: Build Web for GitHub Pages
+        run: flutter build web --release --base-href /VectorFlutter/
+      - name: Upload Web artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vektor-Web
+          path: build/web
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload Pages artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/web
+
+  deploy-pages:
+    name: Publish GitHub Pages
+    if: github.event_name != 'pull_request'
+    needs: build-web
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+      - name: Deploy Vektor
+        id: deployment
+        uses: actions/deploy-pages@v4
